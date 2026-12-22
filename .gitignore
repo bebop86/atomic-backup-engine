@@ -1,0 +1,17 @@
+# Backup test data and snapshots
+*.tmp
+*.gpg
+*.log
+/test-data/
+/snapshots/
+
+# Secrets - never commit these
+*.key
+*.pem
+*passphrase*
+.env
+
+# Editor/OS files
+*.swp
+.vscode/
+.DS_Store
