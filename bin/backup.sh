@@ -1,7 +1,6 @@
-#!/usr/bin/bash
+#!/usr/bin/env bash
 #
-# backup.sh - Create a timestamped snapshot of a directory.
-# Stage 1: basic snapshot
+# backup.sh - Create an incremental, atomic snapshot of a directory.
 
 set -euo pipefail
 
@@ -30,13 +29,14 @@ usage() {
 Usage: $SCRIPT_NAME -s SOURCE -d DEST [options]
 
 Create a timestamped snapshot of SOURCE inside DEST.
+Unchanged files are hardlinked to the previous snapshot.
 
 Options:
   -s SOURCE   Directory to back up (required)
   -d DEST     Directory where snapshots are stored (required)
   -c FILE     Config file to load (optional)
   -n          Dry run: show what would be copied, change nothing
-  -v VERBOSE  show detailed file transfer output
+  -v          Verbose rsync output
   -h          Show this help
   -V          Show version
 
@@ -67,7 +67,7 @@ while getopts ":s:d:c:nvhV" opt; do
         d) DEST_DIR="$OPTARG" ;;
         c) ;;  # already handled above
         n) DRY_RUN=1 ;;
-	v) VERBOSE=1 ;;
+        v) VERBOSE=1 ;;
         h) usage; exit 0 ;;
         V) echo "$SCRIPT_NAME $VERSION"; exit 0 ;;
         :) die "Option -$OPTARG requires an argument" ;;
@@ -81,36 +81,53 @@ done
 [[ -d "$SOURCE_DIR" ]] || die "Source is not a directory: $SOURCE_DIR"
 [[ -r "$SOURCE_DIR" ]] || die "Source is not readable: $SOURCE_DIR"
 
-((DRY_RUN)) || mkdir -p "$DEST_DIR"
+# --- Prepare the destination and lock it ---
+if (( ! DRY_RUN )); then
+    mkdir -p "$DEST_DIR"
+    exec 9>"$DEST_DIR/.lock"
+    flock -n 9 || die "Another backup is already running"
+fi
 
-# --- Create the snapshot ---
 timestamp="$(date +%F_%H-%M-%S)"
 snapshot_path="$DEST_DIR/$timestamp"
+tmp_path="$snapshot_path.tmp"
 
 [[ ! -e "$snapshot_path" ]] || die "Snapshot already exists: $snapshot_path"
 
 rsync_opts=(-a)
-# Find the newest existing snapshot (timestamp names sort by date)
+(( DRY_RUN )) && rsync_opts+=(--dry-run -v)
+(( VERBOSE )) && rsync_opts+=(-v)
+
+# --- Find the newest completed snapshot (.tmp folders don't match) ---
 previous=""
 for dir in "$DEST_DIR"/????-??-??_??-??-??; do
-	[[ -d "$dir" ]] && previous="$dir"
+    [[ -d "$dir" ]] && previous="$dir"
 done
 
 if [[ -n "$previous" ]]; then
-	# A relative --link-dest is resolved from the target , so make it absolute
-	rsync_opts+=(--link-dest="$(realpath "$previous")")
-	log INFO "Linking against: $previous"
-(( DRY_RUN )) && rsync_opts+=(--dry-run -v)
-(( VERBOSE )) && rsync_opts+=(-v)
+    # A relative --link-dest is resolved from the target, so make it absolute
+    rsync_opts+=(--link-dest="$(realpath "$previous")")
+    log INFO "Linking against: $previous"
+fi
+
 log INFO "Source:      $SOURCE_DIR"
 log INFO "Destination: $snapshot_path"
 
-# Trailing slash on the source = copy the CONTENTS, not the folder itself
-rsync "${rsync_opts[@]}" "${SOURCE_DIR%/}/" "$snapshot_path/"
+cleanup() {
+    if [[ -d "$tmp_path" ]]; then
+        rm -rf -- "$tmp_path"
+    fi
+}
 
+# Trailing slash on the source = copy the CONTENTS, not the folder itself
 if (( DRY_RUN )); then
-    log INFO "Dry run 
-complete. Nothing was written."
+    rsync "${rsync_opts[@]}" "${SOURCE_DIR%/}/" "$snapshot_path/"
+    log INFO "Dry run complete. Nothing was written."
 else
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    rsync "${rsync_opts[@]}" "${SOURCE_DIR%/}/" "$tmp_path/"
+    mv -- "$tmp_path" "$snapshot_path"
     log INFO "Snapshot created: $snapshot_path"
 fi
