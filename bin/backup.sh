@@ -1,0 +1,102 @@
+#!/usr/bin/bash
+#
+# backup.sh - Create a timestamped snapshot of a directory.
+# Stage 1: basic snapshot
+
+set -euo pipefail
+
+VERSION="0.1.0"
+SCRIPT_NAME="$(basename "$0")"
+
+# Defaults (can be overridden by config file, then by command-line options)
+SOURCE_DIR=""
+DEST_DIR=""
+CONFIG_FILE=""
+DRY_RUN=0
+
+log() {
+    local level="$1"; shift
+    printf '[%s] %s: %s\n' "$(date '+%F %T')" "$level" "$*" >&2
+}
+
+die() {
+    log ERROR "$*"
+    exit 1
+}
+
+usage() {
+    cat << EOF
+Usage: $SCRIPT_NAME -s SOURCE -d DEST [options]
+
+Create a timestamped snapshot of SOURCE inside DEST.
+
+Options:
+  -s SOURCE   Directory to back up (required)
+  -d DEST     Directory where snapshots are stored (required)
+  -c FILE     Config file to load (optional)
+  -n          Dry run: show what would be copied, change nothing
+  -h          Show this help
+  -V          Show version
+
+Example:
+  $SCRIPT_NAME -s ~/test-data -d ~/snapshots
+EOF
+}
+
+# --- Pass 1: find the config file (-c) before anything else ---
+# Order of precedence: defaults < config file < command-line options
+for ((i = 1; i <= $#; i++)); do
+    if [[ "${!i}" == "-c" ]]; then
+        next=$((i + 1))
+        CONFIG_FILE="${!next:-}"
+    fi
+done
+
+if [[ -n "$CONFIG_FILE" ]]; then
+    [[ -f "$CONFIG_FILE" ]] || die "Config file not found: $CONFIG_FILE"
+    # shellcheck source=/dev/null
+    source "$CONFIG_FILE"
+fi
+
+# --- Pass 2: parse options (these override the config file) ---
+while getopts ":s:d:c:nhV" opt; do
+    case "$opt" in
+        s) SOURCE_DIR="$OPTARG" ;;
+        d) DEST_DIR="$OPTARG" ;;
+        c) ;;  # already handled above
+        n) DRY_RUN=1 ;;
+        h) usage; exit 0 ;;
+        V) echo "$SCRIPT_NAME $VERSION"; exit 0 ;;
+        :) die "Option -$OPTARG requires an argument" ;;
+        \?) die "Unknown option: -$OPTARG (use -h for help)" ;;
+    esac
+done
+
+# --- Validate ---
+[[ -n "$SOURCE_DIR" ]] || { usage; die "Source directory (-s) is required"; }
+[[ -n "$DEST_DIR" ]]   || { usage; die "Destination directory (-d) is required"; }
+[[ -d "$SOURCE_DIR" ]] || die "Source is not a directory: $SOURCE_DIR"
+[[ -r "$SOURCE_DIR" ]] || die "Source is not readable: $SOURCE_DIR"
+
+mkdir -p "$DEST_DIR"
+
+# --- Create the snapshot ---
+timestamp="$(date +%F_%H-%M-%S)"
+snapshot_path="$DEST_DIR/$timestamp"
+
+[[ ! -e "$snapshot_path" ]] || die "Snapshot already exists: $snapshot_path"
+
+rsync_opts=(-a)
+(( DRY_RUN )) && rsync_opts+=(--dry-run -v)
+
+log INFO "Source:      $SOURCE_DIR"
+log INFO "Destination: $snapshot_path"
+
+# Trailing slash on the source = copy the CONTENTS, not the folder itself
+rsync "${rsync_opts[@]}" "${SOURCE_DIR%/}/" "$snapshot_path/"
+
+if (( DRY_RUN )); then
+    log INFO "Dry run complete. Nothing was written."
+else
+    log INFO "Snapshot created: $snapshot_path"
+fi
