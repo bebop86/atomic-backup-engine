@@ -1,7 +1,7 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash
 #
 # backup.sh - Create an incremental, atomic snapshot of a directory,
-#             with an optional GPG-encrypted archive.
+#             with optional GPG encryption and retention.
 
 set -euo pipefail
 
@@ -18,6 +18,7 @@ VERIFY_PATH=""
 MANIFEST=".manifest.sha256"
 GPG_RECIPIENT=""
 archive_tmp=""
+KEEP=0    # 0 = keep everything
 
 log() {
     local level="$1"; shift
@@ -55,6 +56,20 @@ encrypt_snapshot() {
     log INFO "Encrypted archive: $archive"
 }
 
+prune_snapshots() {
+    local snapshots=() dir i
+    for dir in "$DEST_DIR"/????-??-??_??-??-??; do
+        [[ -d "$dir" ]] && snapshots+=("$dir")
+    done
+
+    for (( i = 0; i < ${#snapshots[@]} - KEEP; i++ )); do
+        dir="${snapshots[i]}"
+        rm -rf -- "$dir"
+        rm -f -- "$DEST_DIR/archives/$(basename "$dir").tar.gz.gpg"
+        log INFO "Pruned: $dir"
+    done
+}
+
 usage() {
     cat << EOF
 Usage: $SCRIPT_NAME -s SOURCE -d DEST [options]
@@ -67,6 +82,7 @@ Options:
   -d DEST     Directory where snapshots are stored (required)
   -c FILE     Config file to load (optional)
   -e KEY      Also write an archive encrypted to this GPG key
+  -r N        Keep only the newest N snapshots (0 = keep all)
   -k SNAPSHOT Verify a snapshot against its manifest
   -n          Dry run: show what would be copied, change nothing
   -v          Verbose rsync output
@@ -74,7 +90,7 @@ Options:
   -V          Show version
 
 Example:
-  $SCRIPT_NAME -s ~/test-data -d ~/snapshots -e backup@example.com
+  $SCRIPT_NAME -s ~/test-data -d ~/snapshots -e backup@example.com -r 7
 EOF
 }
 
@@ -94,12 +110,13 @@ if [[ -n "$CONFIG_FILE" ]]; then
 fi
 
 # --- Pass 2: parse options (these override the config file) ---
-while getopts ":s:d:c:k:e:nvhV" opt; do
+while getopts ":s:d:c:k:e:r:nvhV" opt; do
     case "$opt" in
         s) SOURCE_DIR="$OPTARG" ;;
         d) DEST_DIR="$OPTARG" ;;
         c) ;;  # already handled above
         e) GPG_RECIPIENT="$OPTARG" ;;
+        r) KEEP="$OPTARG" ;;
         n) DRY_RUN=1 ;;
         v) VERBOSE=1 ;;
         k) VERIFY_PATH="$OPTARG" ;;
@@ -120,6 +137,8 @@ fi
 [[ -n "$DEST_DIR" ]]   || { usage; die "Destination directory (-d) is required"; }
 [[ -d "$SOURCE_DIR" ]] || die "Source is not a directory: $SOURCE_DIR"
 [[ -r "$SOURCE_DIR" ]] || die "Source is not readable: $SOURCE_DIR"
+[[ "$KEEP" =~ ^[0-9]+$ ]] || die "-r needs a whole number: $KEEP"
+KEEP=$((10#$KEEP))
 
 if [[ -n "$GPG_RECIPIENT" ]]; then
     gpg --list-keys "$GPG_RECIPIENT" >/dev/null 2>&1 || die "No GPG public key for: $GPG_RECIPIENT"
@@ -181,5 +200,8 @@ else
     log INFO "Snapshot created: $snapshot_path"
     if [[ -n "$GPG_RECIPIENT" ]]; then
         encrypt_snapshot "$snapshot_path"
+    fi
+    if (( KEEP > 0 )); then
+        prune_snapshots
     fi
 fi
