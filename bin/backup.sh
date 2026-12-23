@@ -90,6 +90,16 @@ snapshot_path="$DEST_DIR/$timestamp"
 [[ ! -e "$snapshot_path" ]] || die "Snapshot already exists: $snapshot_path"
 
 rsync_opts=(-a)
+# Find the newest existing snapshot (timestamp names sort by date)
+previous=""
+for dir in "$DEST_DIR"/????-??-??_??-??-??; do
+	[[ -d "$dir" ]] && previous="$dir"
+done
+
+if [[ -n "$previous" ]]; then
+	# A relative --link-dest is resolved from the target , so make it absolute
+	rsync_opts+=(--link-dest="$(realpath "$previous")")
+	log INFO "Linking against: $previous"
 (( DRY_RUN )) && rsync_opts+=(--dry-run -v)
 (( VERBOSE )) && rsync_opts+=(-v)
 log INFO "Source:      $SOURCE_DIR"
