@@ -13,6 +13,8 @@ DEST_DIR=""
 CONFIG_FILE=""
 DRY_RUN=0
 VERBOSE=0
+VERIFY_PATH=""
+MANIFEST=".manifest.sha256"
 
 log() {
     local level="$1"; shift
@@ -22,6 +24,18 @@ log() {
 die() {
     log ERROR "$*"
     exit 1
+}
+create_manifest() {
+	(
+		cd "$1"
+		find . -type f ! -path "./$MANIFEST" -print0 | sort -z | xargs -0 -r sha256sum > "$MANIFEST"
+	)
+}
+verify_snapshot(){
+	[[ -f "$1/$MANIFEST" ]] || die "No manifest in: $1"
+	(cd "$1" && sha256sum --check --quiet "$MANIFEST") || die "Verification FAILED: $1"
+	log INFO "Verified: $1"
+
 }
 
 usage() {
@@ -39,6 +53,7 @@ Options:
   -v          Verbose rsync output
   -h          Show this help
   -V          Show version
+  -k SNAPSHOTS 
 
 Example:
   $SCRIPT_NAME -s ~/test-data -d ~/snapshots
@@ -61,20 +76,24 @@ if [[ -n "$CONFIG_FILE" ]]; then
 fi
 
 # --- Pass 2: parse options (these override the config file) ---
-while getopts ":s:d:c:nvhV" opt; do
+while getopts ":s:d:c:k:nvhV" opt; do
     case "$opt" in
         s) SOURCE_DIR="$OPTARG" ;;
         d) DEST_DIR="$OPTARG" ;;
         c) ;;  # already handled above
         n) DRY_RUN=1 ;;
         v) VERBOSE=1 ;;
+        k) VERIFY_PATH="$OPTARG";;
         h) usage; exit 0 ;;
         V) echo "$SCRIPT_NAME $VERSION"; exit 0 ;;
         :) die "Option -$OPTARG requires an argument" ;;
         \?) die "Unknown option: -$OPTARG (use -h for help)" ;;
     esac
 done
-
+if [[ -n "$VERIFY_PATH" ]]; then
+	verify_snapshot "$VERIFY_PATH"
+	exit 0
+fi
 # --- Validate ---
 [[ -n "$SOURCE_DIR" ]] || { usage; die "Source directory (-s) is required"; }
 [[ -n "$DEST_DIR" ]]   || { usage; die "Destination directory (-d) is required"; }
@@ -128,6 +147,8 @@ else
     trap 'exit 130' INT
     trap 'exit 143' TERM
     rsync "${rsync_opts[@]}" "${SOURCE_DIR%/}/" "$tmp_path/"
+    [[ ! -e "$tmp_path/$MANIFEST" ]] || die "Source already contains $MANIFEST"
+    create_manifest "$tmp_path"
     mv -- "$tmp_path" "$snapshot_path"
     log INFO "Snapshot created: $snapshot_path"
 fi
