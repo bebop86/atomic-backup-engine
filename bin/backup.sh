@@ -13,6 +13,7 @@ SOURCE_DIR=""
 DEST_DIR=""
 CONFIG_FILE=""
 DRY_RUN=0
+VERBOSE=0
 
 log() {
     local level="$1"; shift
@@ -59,12 +60,13 @@ if [[ -n "$CONFIG_FILE" ]]; then
 fi
 
 # --- Pass 2: parse options (these override the config file) ---
-while getopts ":s:d:c:nhV" opt; do
+while getopts ":s:d:c:nvhV" opt; do
     case "$opt" in
         s) SOURCE_DIR="$OPTARG" ;;
         d) DEST_DIR="$OPTARG" ;;
         c) ;;  # already handled above
         n) DRY_RUN=1 ;;
+	v) VERBOSE=1;;
         h) usage; exit 0 ;;
         V) echo "$SCRIPT_NAME $VERSION"; exit 0 ;;
         :) die "Option -$OPTARG requires an argument" ;;
@@ -88,7 +90,7 @@ snapshot_path="$DEST_DIR/$timestamp"
 
 rsync_opts=(-a)
 (( DRY_RUN )) && rsync_opts+=(--dry-run -v)
-
+(( VERBOSE )) && rsync_opts+=(-v)
 log INFO "Source:      $SOURCE_DIR"
 log INFO "Destination: $snapshot_path"
 
@@ -96,7 +98,8 @@ log INFO "Destination: $snapshot_path"
 rsync "${rsync_opts[@]}" "${SOURCE_DIR%/}/" "$snapshot_path/"
 
 if (( DRY_RUN )); then
-    log INFO "Dry run complete. Nothing was written."
+    log INFO "Dry run 
+complete. Nothing was written."
 else
     log INFO "Snapshot created: $snapshot_path"
 fi
