@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# backup.sh - Create an incremental, atomic snapshot of a directory.
+# backup.sh - Create an incremental, atomic snapshot of a directory,
+#             with an optional GPG-encrypted archive.
 
 set -euo pipefail
 
@@ -15,6 +16,8 @@ DRY_RUN=0
 VERBOSE=0
 VERIFY_PATH=""
 MANIFEST=".manifest.sha256"
+GPG_RECIPIENT=""
+archive_tmp=""
 
 log() {
     local level="$1"; shift
@@ -25,17 +28,31 @@ die() {
     log ERROR "$*"
     exit 1
 }
-create_manifest() {
-	(
-		cd "$1"
-		find . -type f ! -path "./$MANIFEST" -print0 | sort -z | xargs -0 -r sha256sum > "$MANIFEST"
-	)
-}
-verify_snapshot(){
-	[[ -f "$1/$MANIFEST" ]] || die "No manifest in: $1"
-	(cd "$1" && sha256sum --check --quiet "$MANIFEST") || die "Verification FAILED: $1"
-	log INFO "Verified: $1"
 
+create_manifest() {
+    (
+        cd "$1"
+        find . -type f ! -path "./$MANIFEST" -print0 | sort -z | xargs -0 -r sha256sum > "$MANIFEST"
+    )
+}
+
+verify_snapshot() {
+    [[ -f "$1/$MANIFEST" ]] || die "No manifest in: $1"
+    (cd "$1" && sha256sum --check --quiet "$MANIFEST") || die "Verification FAILED: $1"
+    log INFO "Verified: $1"
+}
+
+encrypt_snapshot() {
+    local name archive
+    name="$(basename "$1")"
+    archive="$DEST_DIR/archives/$name.tar.gz.gpg"
+    archive_tmp="$archive.tmp"
+
+    mkdir -p "$DEST_DIR/archives"
+    tar -C "$DEST_DIR" -czf - "$name" |
+        gpg --batch --yes --encrypt --recipient "$GPG_RECIPIENT" --output "$archive_tmp"
+    mv -- "$archive_tmp" "$archive"
+    log INFO "Encrypted archive: $archive"
 }
 
 usage() {
@@ -49,14 +66,15 @@ Options:
   -s SOURCE   Directory to back up (required)
   -d DEST     Directory where snapshots are stored (required)
   -c FILE     Config file to load (optional)
+  -e KEY      Also write an archive encrypted to this GPG key
+  -k SNAPSHOT Verify a snapshot against its manifest
   -n          Dry run: show what would be copied, change nothing
   -v          Verbose rsync output
   -h          Show this help
   -V          Show version
-  -k SNAPSHOTS 
 
 Example:
-  $SCRIPT_NAME -s ~/test-data -d ~/snapshots
+  $SCRIPT_NAME -s ~/test-data -d ~/snapshots -e backup@example.com
 EOF
 }
 
@@ -76,29 +94,36 @@ if [[ -n "$CONFIG_FILE" ]]; then
 fi
 
 # --- Pass 2: parse options (these override the config file) ---
-while getopts ":s:d:c:k:nvhV" opt; do
+while getopts ":s:d:c:k:e:nvhV" opt; do
     case "$opt" in
         s) SOURCE_DIR="$OPTARG" ;;
         d) DEST_DIR="$OPTARG" ;;
         c) ;;  # already handled above
+        e) GPG_RECIPIENT="$OPTARG" ;;
         n) DRY_RUN=1 ;;
         v) VERBOSE=1 ;;
-        k) VERIFY_PATH="$OPTARG";;
+        k) VERIFY_PATH="$OPTARG" ;;
         h) usage; exit 0 ;;
         V) echo "$SCRIPT_NAME $VERSION"; exit 0 ;;
         :) die "Option -$OPTARG requires an argument" ;;
         \?) die "Unknown option: -$OPTARG (use -h for help)" ;;
     esac
 done
+
 if [[ -n "$VERIFY_PATH" ]]; then
-	verify_snapshot "$VERIFY_PATH"
-	exit 0
+    verify_snapshot "$VERIFY_PATH"
+    exit 0
 fi
+
 # --- Validate ---
 [[ -n "$SOURCE_DIR" ]] || { usage; die "Source directory (-s) is required"; }
 [[ -n "$DEST_DIR" ]]   || { usage; die "Destination directory (-d) is required"; }
 [[ -d "$SOURCE_DIR" ]] || die "Source is not a directory: $SOURCE_DIR"
 [[ -r "$SOURCE_DIR" ]] || die "Source is not readable: $SOURCE_DIR"
+
+if [[ -n "$GPG_RECIPIENT" ]]; then
+    gpg --list-keys "$GPG_RECIPIENT" >/dev/null 2>&1 || die "No GPG public key for: $GPG_RECIPIENT"
+fi
 
 # --- Prepare the destination and lock it ---
 if (( ! DRY_RUN )); then
@@ -136,6 +161,9 @@ cleanup() {
     if [[ -d "$tmp_path" ]]; then
         rm -rf -- "$tmp_path"
     fi
+    if [[ -n "$archive_tmp" ]]; then
+        rm -f -- "$archive_tmp"
+    fi
 }
 
 # Trailing slash on the source = copy the CONTENTS, not the folder itself
@@ -151,4 +179,7 @@ else
     create_manifest "$tmp_path"
     mv -- "$tmp_path" "$snapshot_path"
     log INFO "Snapshot created: $snapshot_path"
+    if [[ -n "$GPG_RECIPIENT" ]]; then
+        encrypt_snapshot "$snapshot_path"
+    fi
 fi
