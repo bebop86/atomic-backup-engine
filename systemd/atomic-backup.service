@@ -1,0 +1,6 @@
+[Unit]
+Description=Atomic encrypted backup
+
+[Service]
+Type=oneshot
+ExecStart=%h/projects/atomic-backup-engine/bin/backup.sh -c %h/.config/atomic-backup/backup.conf

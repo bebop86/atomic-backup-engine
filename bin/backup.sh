@@ -1,6 +1,7 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash
 #
-# backup.sh - Create an incremental, atomic snapshot of a directory.
+# backup.sh - Create an incremental, atomic snapshot of a directory,
+#             with optional GPG encryption and retention.
 
 set -euo pipefail
 
@@ -13,6 +14,11 @@ DEST_DIR=""
 CONFIG_FILE=""
 DRY_RUN=0
 VERBOSE=0
+VERIFY_PATH=""
+MANIFEST=".manifest.sha256"
+GPG_RECIPIENT=""
+archive_tmp=""
+KEEP=0    # 0 = keep everything
 
 log() {
     local level="$1"; shift
@@ -22,6 +28,46 @@ log() {
 die() {
     log ERROR "$*"
     exit 1
+}
+
+create_manifest() {
+    (
+        cd "$1"
+        find . -type f ! -path "./$MANIFEST" -print0 | sort -z | xargs -0 -r sha256sum > "$MANIFEST"
+    )
+}
+
+verify_snapshot() {
+    [[ -f "$1/$MANIFEST" ]] || die "No manifest in: $1"
+    (cd "$1" && sha256sum --check --quiet "$MANIFEST") || die "Verification FAILED: $1"
+    log INFO "Verified: $1"
+}
+
+encrypt_snapshot() {
+    local name archive
+    name="$(basename "$1")"
+    archive="$DEST_DIR/archives/$name.tar.gz.gpg"
+    archive_tmp="$archive.tmp"
+
+    mkdir -p "$DEST_DIR/archives"
+    tar -C "$DEST_DIR" -czf - "$name" |
+        gpg --batch --yes --encrypt --recipient "$GPG_RECIPIENT" --output "$archive_tmp"
+    mv -- "$archive_tmp" "$archive"
+    log INFO "Encrypted archive: $archive"
+}
+
+prune_snapshots() {
+    local snapshots=() dir i
+    for dir in "$DEST_DIR"/????-??-??_??-??-??; do
+        [[ -d "$dir" ]] && snapshots+=("$dir")
+    done
+
+    for (( i = 0; i < ${#snapshots[@]} - KEEP; i++ )); do
+        dir="${snapshots[i]}"
+        rm -rf -- "$dir"
+        rm -f -- "$DEST_DIR/archives/$(basename "$dir").tar.gz.gpg"
+        log INFO "Pruned: $dir"
+    done
 }
 
 usage() {
@@ -35,13 +81,16 @@ Options:
   -s SOURCE   Directory to back up (required)
   -d DEST     Directory where snapshots are stored (required)
   -c FILE     Config file to load (optional)
+  -e KEY      Also write an archive encrypted to this GPG key
+  -r N        Keep only the newest N snapshots (0 = keep all)
+  -k SNAPSHOT Verify a snapshot against its manifest
   -n          Dry run: show what would be copied, change nothing
   -v          Verbose rsync output
   -h          Show this help
   -V          Show version
 
 Example:
-  $SCRIPT_NAME -s ~/test-data -d ~/snapshots
+  $SCRIPT_NAME -s ~/test-data -d ~/snapshots -e backup@example.com -r 7
 EOF
 }
 
@@ -61,13 +110,16 @@ if [[ -n "$CONFIG_FILE" ]]; then
 fi
 
 # --- Pass 2: parse options (these override the config file) ---
-while getopts ":s:d:c:nvhV" opt; do
+while getopts ":s:d:c:k:e:r:nvhV" opt; do
     case "$opt" in
         s) SOURCE_DIR="$OPTARG" ;;
         d) DEST_DIR="$OPTARG" ;;
         c) ;;  # already handled above
+        e) GPG_RECIPIENT="$OPTARG" ;;
+        r) KEEP="$OPTARG" ;;
         n) DRY_RUN=1 ;;
         v) VERBOSE=1 ;;
+        k) VERIFY_PATH="$OPTARG" ;;
         h) usage; exit 0 ;;
         V) echo "$SCRIPT_NAME $VERSION"; exit 0 ;;
         :) die "Option -$OPTARG requires an argument" ;;
@@ -75,11 +127,22 @@ while getopts ":s:d:c:nvhV" opt; do
     esac
 done
 
+if [[ -n "$VERIFY_PATH" ]]; then
+    verify_snapshot "$VERIFY_PATH"
+    exit 0
+fi
+
 # --- Validate ---
 [[ -n "$SOURCE_DIR" ]] || { usage; die "Source directory (-s) is required"; }
 [[ -n "$DEST_DIR" ]]   || { usage; die "Destination directory (-d) is required"; }
 [[ -d "$SOURCE_DIR" ]] || die "Source is not a directory: $SOURCE_DIR"
 [[ -r "$SOURCE_DIR" ]] || die "Source is not readable: $SOURCE_DIR"
+[[ "$KEEP" =~ ^[0-9]+$ ]] || die "-r needs a whole number: $KEEP"
+KEEP=$((10#$KEEP))
+
+if [[ -n "$GPG_RECIPIENT" ]]; then
+    gpg --list-keys "$GPG_RECIPIENT" >/dev/null 2>&1 || die "No GPG public key for: $GPG_RECIPIENT"
+fi
 
 # --- Prepare the destination and lock it ---
 if (( ! DRY_RUN )); then
@@ -117,6 +180,9 @@ cleanup() {
     if [[ -d "$tmp_path" ]]; then
         rm -rf -- "$tmp_path"
     fi
+    if [[ -n "$archive_tmp" ]]; then
+        rm -f -- "$archive_tmp"
+    fi
 }
 
 # Trailing slash on the source = copy the CONTENTS, not the folder itself
@@ -128,6 +194,14 @@ else
     trap 'exit 130' INT
     trap 'exit 143' TERM
     rsync "${rsync_opts[@]}" "${SOURCE_DIR%/}/" "$tmp_path/"
+    [[ ! -e "$tmp_path/$MANIFEST" ]] || die "Source already contains $MANIFEST"
+    create_manifest "$tmp_path"
     mv -- "$tmp_path" "$snapshot_path"
     log INFO "Snapshot created: $snapshot_path"
+    if [[ -n "$GPG_RECIPIENT" ]]; then
+        encrypt_snapshot "$snapshot_path"
+    fi
+    if (( KEEP > 0 )); then
+        prune_snapshots
+    fi
 fi
