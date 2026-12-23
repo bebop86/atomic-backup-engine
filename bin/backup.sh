@@ -36,6 +36,7 @@ Options:
   -d DEST     Directory where snapshots are stored (required)
   -c FILE     Config file to load (optional)
   -n          Dry run: show what would be copied, change nothing
+  -v VERBOSE  show detailed file transfer output
   -h          Show this help
   -V          Show version
 
@@ -66,7 +67,7 @@ while getopts ":s:d:c:nvhV" opt; do
         d) DEST_DIR="$OPTARG" ;;
         c) ;;  # already handled above
         n) DRY_RUN=1 ;;
-	v) VERBOSE=1;;
+	v) VERBOSE=1 ;;
         h) usage; exit 0 ;;
         V) echo "$SCRIPT_NAME $VERSION"; exit 0 ;;
         :) die "Option -$OPTARG requires an argument" ;;
@@ -80,7 +81,7 @@ done
 [[ -d "$SOURCE_DIR" ]] || die "Source is not a directory: $SOURCE_DIR"
 [[ -r "$SOURCE_DIR" ]] || die "Source is not readable: $SOURCE_DIR"
 
-mkdir -p "$DEST_DIR"
+((DRY_RUN)) || mkdir -p "$DEST_DIR"
 
 # --- Create the snapshot ---
 timestamp="$(date +%F_%H-%M-%S)"
